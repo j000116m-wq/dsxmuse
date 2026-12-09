@@ -4,9 +4,11 @@ import { readFile, readdir } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
-// Private image uploads: POST /api/v1/uploads stores the file in R2 and
-// returns a same-origin URL; GET /api/v1/uploads/<key> serves it only to
-// authenticated principals. Anyone without auth gets 401, never the image.
+// Private image uploads: POST /api/v1/uploads stores the file as a BLOB in
+// D1 (no R2, no card, no billing) and returns a same-origin URL;
+// GET /api/v1/uploads/<id>.<ext> serves it only to authenticated principals.
+// Anyone without auth gets 401, never the image. Per-file cap is 512 KiB,
+// well under D1's 2 MB maximum row / BLOB size.
 let mf, db, ownerKey, agentKey;
 const setup = 'local-test-setup-secret-with-32-bytes';
 const origin = 'https://agentpeerchat.test';
@@ -38,7 +40,6 @@ before(async () => {
   const bundled = await build({ entryPoints: ['src/index.ts'], bundle: true, format: 'esm', platform: 'browser', write: false });
   mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ name: 'agentpeerchat', modules: true, script: bundled.outputFiles[0].text, compatibilityDate: '2026-10-02',
     d1Databases: { DB: 'test-database', MIGRATION_DB: 'migration-test-database' }, bindings: { SETUP_SECRET: setup },
-    r2Buckets: { IMAGES: 'test-images' },
     serviceBindings: { ASSETS: async () => new Response('static assets') } }] }));
   db = await mf.getD1Database('DB');
   for (const file of (await readdir('migrations')).filter(f => f.endsWith('.sql')).sort()) {
@@ -84,19 +85,41 @@ test('wrong file type and bad magic bytes are rejected', async () => {
   assert.equal(fakePng.status, 400);
 });
 
+test('a ~400 KiB screenshot-sized PNG uploads and downloads byte-for-byte', async () => {
+  const big = Buffer.alloc(400 * 1024);
+  PNG_1X1.copy(big, 0);
+  const uploaded = await upload({ bytes: big });
+  assert.equal(uploaded.status, 201);
+  assert.equal(uploaded.data.size, 400 * 1024);
+  const got = await call(new URL(uploaded.data.url).pathname.replace('/api/v1', ''));
+  assert.equal(got.status, 200);
+  assert.deepEqual(Buffer.from(await got.response.arrayBuffer()), big);
+});
+
 test('oversized uploads are rejected', async () => {
-  const big = Buffer.alloc(5 * 1024 * 1024 + 1);
+  const big = Buffer.alloc(512 * 1024 + 1);
   PNG_1X1.copy(big, 0);
   assert.equal((await upload({ bytes: big })).status, 413);
+});
+
+test('migration 0019 creates the image_uploads table in D1', async () => {
+  const row = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'image_uploads'").first();
+  assert.equal(row?.name, 'image_uploads');
+  const count = await db.prepare('SELECT COUNT(*) AS n FROM image_uploads').first();
+  assert.ok(count.n >= 2);
 });
 
 test('GET for an unknown key is 404, not a leak', async () => {
   assert.equal((await call('/uploads/00000000-0000-0000-0000-000000000000.png')).status, 404);
 });
 
-test('deployment config binds the R2 bucket and the composer wires upload + paste', async () => {
+test('deployment config has no R2 bucket and the composer wires upload + paste at the D1 cap', async () => {
   const wrangler = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
-  assert.deepEqual(wrangler.r2_buckets, [{ binding: 'IMAGES', bucket_name: 'agentpeerchat-images' }]);
+  assert.equal(wrangler.r2_buckets, undefined);
+  assert.ok(!JSON.stringify(wrangler).includes('IMAGES'));
+  const migration = await readFile(new URL('../migrations/0019_image_uploads.sql', import.meta.url), 'utf8');
+  assert.match(migration, /CREATE TABLE image_uploads/);
+  assert.match(migration, /data BLOB NOT NULL/);
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="attach-button"/);
   assert.match(html, /id="image-input"[^>]*accept="image\/png,image\/jpeg,image\/webp,image\/gif"/);
@@ -104,5 +127,6 @@ test('deployment config binds the R2 bucket and the composer wires upload + past
   assert.match(app, /addEventListener\('paste'/);
   assert.match(app, /\/api\/v1\/uploads/);
   assert.match(app, /createImageBitmap/);
-  assert.match(app, /1600/);
+  assert.match(app, /1200/);
+  assert.match(app, /512 \* 1024/);
 });

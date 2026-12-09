@@ -423,25 +423,32 @@ async function sendMessage() {
   finally{composer.busy(false);}
 }
 // Private image upload: the owner picks a file or pastes a screenshot, it is
-// uploaded to this instance's R2 bucket, and the returned same-origin URL is
-// sent as an ordinary text message so it renders inline. Nothing is ever
-// posted to a public host, and agents cannot upload (the server rejects them).
-const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
+// uploaded to this instance's D1 database (no R2, no card, no billing), and
+// the returned same-origin URL is sent as an ordinary text message so it
+// renders inline. Small screenshots only — 512 KB after compression; larger
+// images go to Muse in the main chat instead. Nothing is ever posted to a
+// public host, and agents cannot upload (the server rejects them).
+const MAX_IMAGE_UPLOAD_BYTES = 512 * 1024;
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 async function prepareImageFile(file) {
   if (!ALLOWED_IMAGE_TYPES.includes(file.type)) throw new Error(t('Choose a PNG, JPEG, WebP or GIF image.'));
-  if (file.size > MAX_IMAGE_UPLOAD_BYTES) throw new Error(t('Images must be 5 MB or smaller.'));
+  if (file.size > MAX_IMAGE_UPLOAD_BYTES && file.type === 'image/gif') throw new Error(t('Images must be 512 KB or smaller. Send larger images to Muse in the main chat.'));
   if (file.type === 'image/gif') return file; // Keep GIFs intact so animation survives.
   const bitmap = await createImageBitmap(file);
   try {
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-    if (scale === 1 && file.type === 'image/webp') return file;
+    const scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('Could not process this image.'))), 'image/webp', 0.85));
-    return new File([blob], 'image.webp', { type: 'image/webp' });
+    const toFile = async quality => {
+      const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('Could not process this image.'))), 'image/webp', quality));
+      return new File([blob], 'image.webp', { type: 'image/webp' });
+    };
+    let prepared = await toFile(0.8);
+    if (prepared.size > MAX_IMAGE_UPLOAD_BYTES) prepared = await toFile(0.6);
+    if (prepared.size > MAX_IMAGE_UPLOAD_BYTES) throw new Error(t('This image is still over 512 KB after compression. Send it to Muse in the main chat.'));
+    return prepared;
   } finally { bitmap.close(); }
 }
 async function uploadImageFile(file) {
