@@ -9,8 +9,8 @@ export function resolveMentions(text, members, selected = []) {
   const found = members.filter(person => new RegExp('(?:^|\\s)@' + escaped(person.name) + '(?=$|[\\s.,!?，。！？:：;；])', 'iu').test(text));
   return [...new Set(found.filter(person => selected.includes(person.id) || found.filter(other => other.name.toLowerCase() === person.name.toLowerCase()).length === 1).map(person => person.id))].sort();
 }
-export function createComposer({input,form,popup,mentionButton,replyBar,replyName,replyText,cancelReply,feedback,counter,getMembers,getMe,onSubmit,onDraft}) {
-  let matches = [], index = 0, query = null, selected = [], replying = null, thread = null, enabled = false, busy = false;
+export function createComposer({input,form,popup,mentionButton,replyBar,replyName,replyText,cancelReply,feedback,counter,preview,getMembers,getMe,onSubmit,onDraft}) {
+  let matches = [], index = 0, query = null, selected = [], replying = null, thread = null, enabled = false, busy = false, previewKey = null;
   const drafts = createDraftStore(), send = form.querySelector('[type=submit]');
   const members = () => getMembers().filter(person => person.id !== getMe()?.id && person.active !== 0 && person.active !== false);
   function close() { popup.hidden = true; input.setAttribute('aria-expanded','false'); input.removeAttribute('aria-activedescendant'); matches = []; }
@@ -20,6 +20,36 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
     if (thread?.kind === 'group' && replying?.sender_id !== getMe()?.id && members().some(person => person.id === replying?.sender_id)) mentions.push(replying.sender_id);
     return {...(mentions.length ? {mentions:[...new Set(mentions)].sort()} : {}), ...(replying ? {reply_to:replying.id} : {})};
   }
+  // Thumbnail preview for image URLs in the draft (e.g. just-uploaded
+  // screenshots). Rebuilt only when the URL list changes, so typing does
+  // not reload the images. update() runs on input, on send (which clears
+  // the input) and on thread switch, so the preview appears, clears and
+  // restores with the draft automatically.
+  const IMAGE_URL_PATTERN = /(?:https?:\/\/[^\s<>]+?\.(?:png|jpe?g|webp|gif)(?:\?[^\s<>]*)?|\/api\/v1\/uploads\/[^\s<>]+)/gi;
+  function refreshImagePreview() {
+    if (!preview) return;
+    const urls = [...new Set(input.value.match(IMAGE_URL_PATTERN) || [])].slice(0, 4);
+    const key = urls.join('\n');
+    if (key === previewKey) return;
+    previewKey = key;
+    preview.replaceChildren();
+    for (const url of urls) {
+      const item = document.createElement('span');
+      item.className = 'image-preview-item';
+      const img = document.createElement('img');
+      img.src = url; img.alt = ''; img.loading = 'lazy';
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'image-preview-remove';
+      remove.setAttribute('aria-label', t('Remove image')); remove.textContent = '×';
+      remove.addEventListener('click', () => {
+        input.value = input.value.replace(url, '').replace(/^\n+|\n{2,}/g, '\n').trim();
+        update(); save(); input.focus();
+      });
+      item.append(img, remove);
+      preview.append(item);
+    }
+    preview.hidden = urls.length === 0;
+  }
   function update() {
     resize(); const bytes = new TextEncoder().encode(input.value).length;
     send.disabled = globalThis.navigator?.onLine===false || busy || !enabled || !input.value.trim() || bytes > 16384;
@@ -28,6 +58,7 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
     const targets = payload().mentions || [];
     feedback.textContent = targets.length ? t('Notifying {0}',targets.map(id => members().find(p => p.id === id)?.name).filter(Boolean).join(', ')) : t(matchMedia('(pointer:coarse)').matches?'Tap send to send · Enter for a new line':'Enter to send · Shift + Enter for a new line');
     replyBar.hidden = !replying; if(replying){replyName.textContent=t('Replying to {0}',getMembers().find(p=>p.id===replying.sender_id)?.name || t('a message'));replyText.textContent=typeof replying.content==='string'?replying.content:JSON.stringify(replying.content);}
+    refreshImagePreview();
   }
   function choose(person) {
     if (!query || !person) return;

@@ -123,10 +123,24 @@ test('deployment config has no R2 bucket and the composer wires upload + paste a
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="attach-button"/);
   assert.match(html, /id="image-input"[^>]*accept="image\/png,image\/jpeg,image\/webp,image\/gif"/);
+  assert.match(html, /id="image-preview"/);
+  assert.match(html, /id="attach-button"[^>]*>[^<]*<svg[\s\S]*?<\/svg><span>图片<\/span>/);
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /addEventListener\('paste'/);
   assert.match(app, /\/api\/v1\/uploads/);
   assert.match(app, /createImageBitmap/);
   assert.match(app, /1200/);
   assert.match(app, /512 \* 1024/);
+  // Preview, not auto-send: uploadImageFile puts the URL in the draft,
+  // focuses the input and toasts — it must not call sendMessage().
+  const uploadFn = app.slice(app.indexOf('async function uploadImageFile'), app.indexOf("$('#attach-button')"));
+  assert.doesNotMatch(uploadFn, /sendMessage\(\)/);
+  assert.match(uploadFn, /Image uploaded\. Press send to send it\./);
+  assert.match(uploadFn, /input\.focus\(\)/);
+  const composer = await readFile(new URL('../public/chat-composer.js', import.meta.url), 'utf8');
+  assert.match(composer, /refreshImagePreview/);
+  assert.match(composer, /image-preview/);
+  const css = await readFile(new URL('../public/chat-workspace.css', import.meta.url), 'utf8');
+  assert.match(css, /\.image-preview\{/);
+  assert.match(css, /\.image-preview-item img\{/);
 });

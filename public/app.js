@@ -25,7 +25,7 @@ $('#chat-back').addEventListener('click', () => { $('#conversations').classList.
 const humanName = id => state.principals.find(p => p.id === id)?.name ?? id;
 const time = value => new Date(value).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' });
 const date = value => new Date(value).toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' });
-const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage});
+const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),preview:$('#image-preview'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage});
 $('#jump-latest').addEventListener('click',()=>{const list=$('#message-list');list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;});
 $('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;});
 $('#show-archived').addEventListener('change',renderThreads);
@@ -424,10 +424,12 @@ async function sendMessage() {
 }
 // Private image upload: the owner picks a file or pastes a screenshot, it is
 // uploaded to this instance's D1 database (no R2, no card, no billing), and
-// the returned same-origin URL is sent as an ordinary text message so it
-// renders inline. Small screenshots only — 512 KB after compression; larger
-// images go to Muse in the main chat instead. Nothing is ever posted to a
-// public host, and agents cannot upload (the server rejects them).
+// the returned same-origin URL is put in the draft with a thumbnail preview —
+// it is NOT sent automatically. The owner presses Enter / Send when ready,
+// and the URL goes out as an ordinary text message so it renders inline.
+// Small screenshots only — 512 KB after compression; larger images go to
+// Muse in the main chat instead. Nothing is ever posted to a public host,
+// and agents cannot upload (the server rejects them).
 const MAX_IMAGE_UPLOAD_BYTES = 512 * 1024;
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 async function prepareImageFile(file) {
@@ -464,10 +466,12 @@ async function uploadImageFile(file) {
     const response = await fetch(`${appBase}/api/v1/uploads`, { method: 'POST', body: form, credentials: 'same-origin', signal: AbortSignal.timeout?.(60000) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error?.message ?? t('Image upload failed.'));
+    // Preview, don't auto-send: put the URL in the draft so the owner can
+    // look at the thumbnail, add a caption, and press Enter / Send.
     const input = $('#message-text');
     input.value = input.value.trim() ? `${input.value.trim()}\n${result.url}` : result.url;
-    composer.update();
-    await sendMessage();
+    composer.update(); composer.save(); input.focus();
+    toast(t('Image uploaded. Press send to send it.'));
   } catch (error) {
     if (state.selected) $('#compose-error').textContent = error.message; else toast(error.message);
   } finally { composer.busy(false); }
