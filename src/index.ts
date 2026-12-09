@@ -540,7 +540,7 @@ export default {
     headers.set('Referrer-Policy', 'no-referrer');
     if(new URL(request.url).pathname==='/sw.js'){headers.set('Cache-Control','no-cache');headers.set('Service-Worker-Allowed','/');}
     headers.set('X-Frame-Options', 'DENY');
-    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 } satisfies ExportedHandler<Env>;
