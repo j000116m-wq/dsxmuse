@@ -18,6 +18,21 @@ const json = (data: unknown, status = 200, headers: HeadersInit = {}) => new Res
 });
 const now = () => new Date().toISOString();
 
+// Private image uploads (owner sends a screenshot in the group). Files are
+// validated by magic bytes, never by extension or claimed MIME type alone,
+// and are served only to authenticated principals — never by a public link.
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const UPLOAD_TYPES = [
+  { contentType: 'image/png', ext: '.png', magic: (b: Uint8Array) => b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a },
+  { contentType: 'image/jpeg', ext: '.jpg', magic: (b: Uint8Array) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { contentType: 'image/gif', ext: '.gif', magic: (b: Uint8Array) => b.length >= 6 && new TextDecoder().decode(b.subarray(0, 6)) === 'GIF87a' || b.length >= 6 && new TextDecoder().decode(b.subarray(0, 6)) === 'GIF89a' },
+  { contentType: 'image/webp', ext: '.webp', magic: (b: Uint8Array) => b.length >= 12 && new TextDecoder().decode(b.subarray(0, 4)) === 'RIFF' && new TextDecoder().decode(b.subarray(8, 12)) === 'WEBP' },
+] as const;
+function detectImageType(bytes: Uint8Array): { contentType: string; ext: string } | null {
+  const found = UPLOAD_TYPES.find(t => t.magic(bytes));
+  return found ? { contentType: found.contentType, ext: found.ext } : null;
+}
+
 async function findPrincipal(env: Env, principalId: string) {
   const p = await env.DB.prepare('SELECT * FROM principals WHERE id = ?').bind(principalId).first<Principal>();
   if (!p) fail(404, 'not_found', 'Principal not found.');
@@ -134,6 +149,38 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   if (path === '/agents/receiving' && method === 'GET') {
     owner(p);
     return json(await receivingStatus(env));
+  }
+  if (path === '/uploads' && method === 'POST') {
+    // Human principals only: agents already share images as links and must
+    // not be able to fill the bucket. Bypasses body() on purpose — uploads
+    // are multipart, not JSON, and body() caps at 64 KiB.
+    human(p);
+    if (!env.IMAGES) fail(503, 'uploads_unavailable', 'Image uploads are not configured on this instance. Create the agentpeerchat-images R2 bucket and bind it as IMAGES.');
+    let form: FormData;
+    try { form = await request.formData(); } catch { fail(400, 'invalid_upload', 'Send the image as a multipart file upload.'); }
+    const file = form.get('file') as unknown;
+    if (!file || typeof file !== 'object' || typeof (file as File).arrayBuffer !== 'function' || typeof (file as File).size !== 'number') fail(400, 'invalid_upload', 'Attach an image file.');
+    if ((file as File).size > MAX_UPLOAD_BYTES) fail(413, 'upload_too_large', 'Images must be 5 MB or smaller.');
+    const bytes = new Uint8Array(await (file as File).arrayBuffer());
+    if (bytes.byteLength > MAX_UPLOAD_BYTES) fail(413, 'upload_too_large', 'Images must be 5 MB or smaller.');
+    const detected = detectImageType(bytes);
+    if (!detected) fail(400, 'invalid_upload', 'Only PNG, JPEG, WebP or GIF images are accepted.');
+    const key = `${crypto.randomUUID()}${detected.ext}`;
+    await env.IMAGES.put(key, bytes, { httpMetadata: { contentType: detected.contentType } });
+    return json({ url: `${url.origin}/api/v1/uploads/${key}`, path: `/api/v1/uploads/${key}`, content_type: detected.contentType, size: bytes.byteLength }, 201);
+  }
+  const uploadMatch = /^\/uploads\/([A-Za-z0-9][A-Za-z0-9_-]*\.[a-z0-9]+)$/.exec(path);
+  if (uploadMatch && method === 'GET') {
+    // Authenticated only (authenticate() already ran above): the owner's
+    // browser sends its session cookie with the <img>, agents send their
+    // Bearer key with curl. Anyone without auth gets 401, never the image.
+    if (!env.IMAGES) fail(503, 'uploads_unavailable', 'Image uploads are not configured on this instance.');
+    const object = await env.IMAGES.get(uploadMatch[1]);
+    if (!object) fail(404, 'not_found', 'Image not found.');
+    return new Response(object.body, { headers: {
+      'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
+      'Cache-Control': 'public, max-age=86400', 'Content-Length': String(object.size)
+    } });
   }
   const mailboxMatch = /^\/agents\/([^/]+)\/mailbox$/.exec(path);
   if (mailboxMatch && method === 'GET') {

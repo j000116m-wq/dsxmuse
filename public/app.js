@@ -422,6 +422,57 @@ async function sendMessage() {
   }catch(error){if(state.selected===threadId)$('#compose-error').textContent=error.message;else toast(error.message);}
   finally{composer.busy(false);}
 }
+// Private image upload: the owner picks a file or pastes a screenshot, it is
+// uploaded to this instance's R2 bucket, and the returned same-origin URL is
+// sent as an ordinary text message so it renders inline. Nothing is ever
+// posted to a public host, and agents cannot upload (the server rejects them).
+const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+async function prepareImageFile(file) {
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) throw new Error(t('Choose a PNG, JPEG, WebP or GIF image.'));
+  if (file.size > MAX_IMAGE_UPLOAD_BYTES) throw new Error(t('Images must be 5 MB or smaller.'));
+  if (file.type === 'image/gif') return file; // Keep GIFs intact so animation survives.
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.type === 'image/webp') return file;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('Could not process this image.'))), 'image/webp', 0.85));
+    return new File([blob], 'image.webp', { type: 'image/webp' });
+  } finally { bitmap.close(); }
+}
+async function uploadImageFile(file) {
+  if (!state.selected || !state.me) { toast(t('Select a conversation first.')); return; }
+  if ($('#message-text').disabled) { toast(t('You are only observing this conversation.')); return; }
+  $('#compose-error').textContent = '';
+  composer.busy(true);
+  try {
+    const prepared = await prepareImageFile(file);
+    toast(t('Uploading image…'));
+    const form = new FormData();
+    form.append('file', prepared, prepared.name || 'image');
+    const response = await fetch(`${appBase}/api/v1/uploads`, { method: 'POST', body: form, credentials: 'same-origin', signal: AbortSignal.timeout?.(60000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error?.message ?? t('Image upload failed.'));
+    const input = $('#message-text');
+    input.value = input.value.trim() ? `${input.value.trim()}\n${result.url}` : result.url;
+    composer.update();
+    await sendMessage();
+  } catch (error) {
+    if (state.selected) $('#compose-error').textContent = error.message; else toast(error.message);
+  } finally { composer.busy(false); }
+}
+$('#attach-button').addEventListener('click', () => $('#image-input').click());
+$('#image-input').addEventListener('change', () => { const file = $('#image-input').files?.[0]; $('#image-input').value = ''; if (file) void uploadImageFile(file); });
+$('#message-text').addEventListener('paste', event => {
+  const file = [...(event.clipboardData?.files ?? [])].find(f => f.type.startsWith('image/'));
+  if (!file) return; // Plain text pastes keep their normal behaviour.
+  event.preventDefault();
+  void uploadImageFile(file);
+});
 async function directChat(principalId) {
   const result = await api('/threads', { method: 'POST', data: { kind: 'direct', members: [principalId] } });
   if ($('#modal').open) $('#modal').close();
