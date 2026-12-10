@@ -5,7 +5,7 @@ import {createNotifications,createBrowserEvents} from './chat-notifications.js';
 import {createComposer} from './chat-composer.js';
 import {renderText} from './chat-content.js';
 import { chatName } from './chat-presentation.js';
-import {archivedConversation} from './conversation-view.js';
+import {archivedConversation, isArchivedThread} from './conversation-view.js';
 import { threadPeople, avatarIcon } from './conversation-view.js';
 import { connectionInstructions } from './connection-kit.js';
 import { createChatSync } from './chat-sync.js';
@@ -253,7 +253,7 @@ document.querySelectorAll('[data-view]').forEach(button => button.addEventListen
 $('#thread-search').addEventListener('input', renderThreads);
 function renderThreads() {
   $('#thread-count').textContent = String(state.threads.length);
-  const scope = state.threads.filter(thread=>{const archived=archivedConversation(thread,state.principals);return $('#show-archived').checked||!archived;});
+  const scope = state.threads.filter(thread=>{const archived=isArchivedThread(thread,state.principals);return $('#show-archived').checked||!archived;});
   $('#thread-count').textContent = String(scope.length);
   const filtered = scope.filter(thread => chatName(thread,state.me.id).toLowerCase().includes($('#thread-search').value.toLowerCase()));
   $('#thread-list').replaceChildren();
@@ -281,7 +281,7 @@ async function selectThread(threadId) {
   state.selected = threadId; state.currentThread = null; state.messages = []; state.cursor = '0'; state.receiptCounts.clear(); state.receivingCheckedAt = 0; $('#chat-receiving').textContent = '';
   $('#observe-actions').hidden = true; $('#message-text').disabled = true; $('#send-button').disabled = true;
   $('#compose-error').textContent = '';
-  $('#chat-empty').hidden = true; $('#chat-active').hidden = false; $('#chat-title').textContent = t('Loading conversation…'); $('#chat-members').textContent = ''; renderThreads(); $('#message-list').replaceChildren(el('p', 'empty-list', t('Loading messages…'))); $('#message-list').setAttribute('aria-busy', 'true');
+  $('#chat-empty').hidden = true; $('#chat-active').hidden = false; $('#chat-title').textContent = t('Loading conversation…'); $('#chat-members').textContent = ''; renderThreads(); renderArchiveButton(); $('#message-list').replaceChildren(el('p', 'empty-list', t('Loading messages…'))); $('#message-list').setAttribute('aria-busy', 'true');
   try { await loadMessages(true); } catch (error) { if (state.selected === threadId) { $('#message-list').replaceChildren(el('p', 'empty-list error', t('Could not load this conversation. Select it again to retry.'))); toast(error.message); } } finally { if (state.selected === threadId) $('#message-list').setAttribute('aria-busy', 'false'); }
 }
 async function loadMessages(forceScroll = false) {
@@ -299,7 +299,7 @@ async function loadMessages(forceScroll = false) {
   $('#join-discussion').hidden = false;
   composer.context(result.last.thread,!observing);
   $('#add-members').hidden = result.last.thread.kind === 'direct';
-  notifications.read(result.last.thread,{force:forceScroll});renderThreads();
+  notifications.read(result.last.thread,{force:forceScroll});renderThreads(); renderArchiveButton();
   renderMembers();renderChatPresence();
   if (result.items.length || forceScroll) {
     state.messages.push(...result.items); state.cursor = result.next_cursor;
@@ -334,6 +334,42 @@ function renderMembers() {
   }
 }
 async function toggleInspector() { state.inspector = !state.inspector; renderMembers(); if (state.inspector && state.selected) try { await loadActivity(state.selected); } catch (error) { toast(error.message); } }
+// Per-thread archive: hides the open thread from this principal's daily list
+// only (other members still see it); history is never deleted. Restoring
+// brings it back. The button lives in the chat header, next to group info.
+function renderArchiveButton() {
+  const button = $('#archive-thread'), thread = state.currentThread;
+  const observing = thread?.kind === 'direct' && !state.members.some(p => p.id === state.me.id);
+  if (!state.selected || !thread || observing) { button.hidden = true; return; }
+  const archived = !!thread.archived_at;
+  button.hidden = false;
+  button.textContent = archived ? t('恢复') : t('归档');
+  button.setAttribute('aria-label', archived ? t('恢复') : t('归档'));
+  button.title = archived ? t('恢复') : t('归档');
+}
+async function toggleArchive() {
+  const thread = state.currentThread, button = $('#archive-thread');
+  if (!state.selected || !thread) return;
+  const archived = !thread.archived_at;
+  button.disabled = true;
+  try {
+    const result = await api(`/threads/${state.selected}`, { method: 'PATCH', data: { archived } });
+    const listed = state.threads.find(item => item.id === state.selected);
+    if (listed) listed.archived_at = result.thread.archived_at;
+    state.currentThread = { ...thread, archived_at: result.thread.archived_at };
+    toast(archived ? t('已归档该聊天') : t('已恢复该聊天'));
+    if (archived) {
+      state.selected = null; state.currentThread = null; state.messages = []; state.members = [];
+      $('#conversations').classList.remove('chat-open');
+      $('#chat-empty').hidden = false; $('#chat-active').hidden = true;
+      try { localStorage.removeItem('agentpeerchat.last-thread.' + state.me.id); } catch {}
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    renderThreads(); renderArchiveButton();
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
+}
+$('#archive-thread').addEventListener('click', toggleArchive);
 $('#toggle-activity').addEventListener('click', toggleInspector); $('#group-info').addEventListener('click', toggleInspector); $('#close-inspector').addEventListener('click', () => { state.inspector = false; renderMembers(); });
 async function loadActivity(threadId) {
   const me = state.me;
@@ -867,7 +903,7 @@ document.addEventListener("agentpeerchat:languagechange",()=>{
  renderSyncState(chatSync.snapshot());
  receivingPage.render();
  $("#my-role").textContent=state.me.kind==="owner"?t("拥有者"):t("联系人");
- renderThreads();renderPrincipals();renderMembers();renderMessages();renderChatPresence();notifications.translate();appExperience.translate();
+ renderThreads();renderPrincipals();renderMembers();renderMessages();renderChatPresence();notifications.translate();appExperience.translate(); renderArchiveButton();
 
  if(state.currentThread){$("#chat-members").textContent=conversationSubtitle(state.currentThread);composer.context(state.currentThread,!$("#compose-form").hidden);}
  if(state.inspector&&state.selected)loadActivity(state.selected).catch(error=>toast(error.message));

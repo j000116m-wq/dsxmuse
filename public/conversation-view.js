@@ -16,3 +16,10 @@ export function archivedConversation(thread, principals = []) {
  const peers=threadPeople(thread).filter(person=>!['owner','human'].includes(person.kind));
  return peers.length>0&&(thread.kind==='direct'?peers.some(person=>isDisabled(directory.get(person.id)||person)):peers.every(person=>isDisabled(directory.get(person.id)||person)));
 }
+
+// Per-principal archive: a thread the viewer archived (archived_at set by
+// PATCH /threads/:id) is hidden from their daily list, on top of the
+// contact-status archive above. History is never deleted.
+export function isArchivedThread(thread, principals = []) {
+ return !!thread?.archived_at || archivedConversation(thread, principals);
+}

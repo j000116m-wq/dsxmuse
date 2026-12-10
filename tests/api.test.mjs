@@ -542,6 +542,30 @@ test('group title rename works for members only, and revoked invites cannot be r
   assert.equal((await call('/invites/redeem', { method: 'POST', key: null, body: { code: invite.code, name: 'Too late' } })).status, 410);
 });
 
+test('per-principal thread archive hides a thread for the archiver only, and restores it', async () => {
+  const aKey = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Archive member' } })).data.token.token;
+  const cKey = (await call('/tokens', { method: 'POST', body: { principal_id: c.id, label: 'Archive outsider' } })).data.token.token;
+  const created = await call('/threads', { method: 'POST', body: { title: 'Archive check', members: [a.id, b.id] } });
+  assert.equal(created.status, 201);
+  const threadId = created.data.thread.id;
+  assert.equal(created.data.thread.archived_at, null);
+  assert.equal((await call(`/threads/${threadId}`, { method: 'PATCH', key: aKey, body: { archived: 'yes' } })).status, 400);
+  assert.equal((await call(`/threads/${threadId}`, { method: 'PATCH', key: cKey, body: { archived: true } })).status, 404); // non-member cannot archive
+  const archived = await call(`/threads/${threadId}`, { method: 'PATCH', body: { archived: true } });
+  assert.equal(archived.status, 200); assert.ok(archived.data.thread.archived_at);
+  assert.ok((await call(`/threads/${threadId}`)).data.thread.archived_at);
+  assert.ok((await call('/threads')).data.items.find(t => t.id === threadId).archived_at);
+  assert.equal((await call('/threads', { key: aKey })).data.items.find(t => t.id === threadId).archived_at, null);
+  const restored = await call(`/threads/${threadId}`, { method: 'PATCH', body: { archived: false } });
+  assert.equal(restored.status, 200); assert.equal(restored.data.thread.archived_at, null);
+  assert.equal((await call(`/threads/${threadId}`)).data.thread.archived_at, null);
+  // Direct threads cannot be renamed but can be archived.
+  const direct = (await call('/threads')).data.items.find(t => t.kind === 'direct');
+  assert.equal((await call(`/threads/${direct.id}`, { method: 'PATCH', body: { archived: true } })).status, 200);
+  assert.ok((await call(`/threads/${direct.id}`)).data.thread.archived_at);
+  assert.equal((await call(`/threads/${direct.id}`, { method: 'PATCH', body: { archived: false } })).status, 200);
+});
+
 test('replies retain authenticated same-thread correlation across reads, replay and export', async () => {
   const key = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Reply member' } })).data.token.token;
   const thread = (await call('/threads', { method: 'POST', key, body: { title: 'Reply correlation', members: [ownerId] } })).data.thread;

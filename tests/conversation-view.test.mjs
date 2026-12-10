@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {threadPeople, archivedConversation, avatarIcon} from '../public/conversation-view.js';
+import {threadPeople, archivedConversation, isArchivedThread, avatarIcon} from '../public/conversation-view.js';
 import {chatName, messageDirection} from '../public/chat-presentation.js';
 const dots={id:'dots',name:'Dots',kind:'agent'},muse={id:'muse',name:'Muse',kind:'agent'},owner={id:'owner',name:'Owner',kind:'owner'};
 test('direct chats show the peer; observed agent chats retain both names and direction',()=>{
@@ -21,6 +21,13 @@ test('archived conversations follow current contact status without deleting hist
  assert.equal(archivedConversation(group,[{...dots,active:0},{...muse,active:false}]),true);
  assert.equal(archivedConversation({kind:'direct',members:[owner,{id:'human',kind:'human'}]}),false);
  assert.deepEqual([dm,group],before);
+});
+test('per-principal archive hides a thread without deleting history',()=>{
+ const group={kind:'group',participants:[owner,dots,muse]};
+ assert.equal(isArchivedThread({...group,archived_at:'2026-12-10T00:00:00.000Z'},[{...dots,active:1},{...muse,active:1}]),true);
+ assert.equal(isArchivedThread({...group,archived_at:null},[{...dots,active:1},{...muse,active:1}]),false);
+ assert.equal(isArchivedThread(group,[{...dots,active:1},{...muse,active:1}]),false);
+ assert.equal(isArchivedThread({...group,archived_at:'2026-12-10T00:00:00.000Z'},[]),true);
 });
 test('agent avatars honor explicit choice before recognized product names',()=>{
  assert.equal(avatarIcon(dots),'/avatars/dots.svg');

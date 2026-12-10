@@ -124,7 +124,9 @@ test('deployment config has no R2 bucket and the composer wires upload + paste a
   assert.match(html, /id="attach-button"/);
   assert.match(html, /id="image-input"[^>]*accept="image\/png,image\/jpeg,image\/webp,image\/gif"/);
   assert.match(html, /id="image-preview"/);
-  assert.match(html, /id="attach-button"[^>]*>[^<]*<svg[\s\S]*?<\/svg><span>图片<\/span>/);
+  // Initial HTML is English; applyLanguage() translates the label to 图片
+  // for Chinese users (chatTranslations maps '图片' <-> 'Image').
+  assert.match(html, /id="attach-button"[^>]*>[^<]*<svg[\s\S]*?<\/svg><span>Image<\/span>/);
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /addEventListener\('paste'/);
   assert.match(app, /\/api\/v1\/uploads/);

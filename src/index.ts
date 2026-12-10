@@ -58,6 +58,16 @@ async function threadMembers(env: Env, threadId: string) {
   return (await env.DB.prepare(`SELECT p.* FROM thread_members tm JOIN principals p ON p.id = tm.principal_id
     WHERE tm.thread_id = ? ORDER BY p.created_at, p.id`).bind(threadId).all<Principal>()).results;
 }
+// Per-principal archive: hiding a thread from one principal's daily list
+// never hides it for the others, and never deletes messages or membership.
+async function threadArchivedAt(env: Env, threadId: string, principalId: string): Promise<string | null> {
+  const row = await env.DB.prepare('SELECT archived_at FROM thread_archives WHERE thread_id = ? AND principal_id = ?')
+    .bind(threadId, principalId).first<{ archived_at: string }>();
+  return row?.archived_at ?? null;
+}
+async function threadWithArchive(env: Env, thread: Record<string, unknown>, principal: Principal) {
+  return { ...thread, archived_at: await threadArchivedAt(env, thread.id as string, principal.id) };
+}
 // Direct threads store one title from the creator's perspective. Each participant reads
 // the conversation as titled with the other party, so the API rewrites the stored value
 // per viewer instead of leaking the recipient's own name back to it.
@@ -365,17 +375,19 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     ]);
     await notifyAgents(env, members.filter(member => member !== p.id));
     const threadMembersList = await threadMembers(env, threadId);
-    return json({ thread: { ...viewerTitle(await threadAccess(env, threadId, p), threadMembersList, p.id), members: threadMembersList } }, 201);
+    const createdThread = await threadWithArchive(env, await threadAccess(env, threadId, p), p);
+    return json({ thread: { ...viewerTitle(createdThread, threadMembersList, p.id), members: threadMembersList } }, 201);
   }
   if (path === '/threads' && method === 'GET') {
     const { after, limit } = pagination(url);
     // Thread pagination uses rowid cursors; messages have a separate global sequence.
     const { results } = await env.DB.prepare(`SELECT t.rowid AS cursor, t.*,
+      (SELECT archived_at FROM thread_archives WHERE thread_id = t.id AND principal_id = ?) AS archived_at,
       (SELECT COUNT(*) FROM messages mc WHERE mc.thread_id = t.id) AS message_count,
       (SELECT json_group_array(json_object('id', pm.id, 'name', pm.name, 'kind', pm.kind, 'avatar', pm.avatar, 'sent_count', (SELECT COUNT(*) FROM messages sent WHERE sent.thread_id = t.id AND sent.sender_id = pm.id))) FROM thread_members tm JOIN principals pm ON pm.id = tm.principal_id WHERE tm.thread_id = t.id) AS participants,
       (SELECT json_object('type', m.type, 'content', json(m.content), 'sender_id', m.sender_id, 'created_at', m.created_at) FROM messages m WHERE m.seq = t.last_message_seq) AS last_message
       FROM threads t WHERE t.rowid > ? ${p.kind === 'agent' ? 'AND EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = t.id AND tm.principal_id = ?)' : ''}
-      ORDER BY t.rowid ASC LIMIT ?`).bind(after, ...(p.kind === 'agent' ? [p.id] : []), limit + 1).all<{ cursor: number; last_message: string | null }>();
+      ORDER BY t.rowid ASC LIMIT ?`).bind(p.id, after, ...(p.kind === 'agent' ? [p.id] : []), limit + 1).all<{ cursor: number; last_message: string | null }>();
     const items = results.slice(0, limit).map(row => { const item = { ...row, last_message: row.last_message ? JSON.parse(row.last_message) : null, participants: JSON.parse((row as unknown as { participants: string }).participants) }; return viewerTitle(item, item.participants, p.id); });
     return json({ items, next_cursor: String(items.at(-1)?.cursor ?? after), has_more: results.length > limit });
   }
@@ -422,16 +434,29 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   match = /^\/threads\/([^/]+)$/.exec(path);
   if (match && method === 'PATCH') {
     const thread = await threadAccess(env, match[1], p);
-    if (thread.kind === 'direct') fail(400, 'direct_title', 'Direct chats use participant names.');
-    const title = str((await body(request)).title, 'title', 120);
-    await env.DB.prepare('UPDATE threads SET title = ? WHERE id = ?').bind(title, match[1]).run();
-    return json({ thread: { ...thread, title } });
+    const b = await body(request);
+    const hasTitle = b.title !== undefined, hasArchived = b.archived !== undefined;
+    if (!hasTitle && !hasArchived) fail(400, 'invalid_field', 'Provide a title or archived flag.');
+    if (hasArchived && typeof b.archived !== 'boolean') fail(400, 'invalid_field', 'archived must be a boolean.');
+    if (hasTitle) {
+      if (thread.kind === 'direct') fail(400, 'direct_title', 'Direct chats use participant names.');
+      const title = str(b.title, 'title', 120);
+      await env.DB.prepare('UPDATE threads SET title = ? WHERE id = ?').bind(title, match[1]).run();
+    }
+    if (hasArchived) {
+      if (b.archived) await env.DB.prepare('INSERT OR REPLACE INTO thread_archives(thread_id, principal_id, archived_at) VALUES (?, ?, ?)')
+        .bind(match[1], p.id, now()).run();
+      else await env.DB.prepare('DELETE FROM thread_archives WHERE thread_id = ? AND principal_id = ?')
+        .bind(match[1], p.id).run();
+    }
+    const updated = await threadAccess(env, match[1], p), members = await threadMembers(env, match[1]);
+    return json({ thread: viewerTitle(await threadWithArchive(env, updated, p), members, p.id) });
   }
   if (match && method === 'GET') {
     const thread = await threadAccess(env, match[1], p), { after, limit } = pagination(url);
     const members = await threadMembers(env, match[1]);
     const page = await store.listThread(match[1], after, limit);
-    return json({ thread: { ...viewerTitle(thread, members, p.id), members }, ...page });
+    return json({ thread: { ...viewerTitle(await threadWithArchive(env, thread, p), members, p.id), members }, ...page });
   }
   if (path === '/messages' && method === 'POST') {
     const b = await body(request), key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);
